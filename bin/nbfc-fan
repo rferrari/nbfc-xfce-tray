@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+#
+# nbfc-fan — a small fan-control front-end for nbfc-linux, built for an XFCE
+# panel (genmon) but usable from any launcher or the command line.
+#
+#   nbfc-fan genmon   Print a genmon line: temps + current fan% + mode icon.
+#   nbfc-fan cycle    Advance mode: auto -> (each boost level) -> max -> auto.
+#   nbfc-fan set N    Force both fans to N% (N=100 is treated as "max").
+#   nbfc-fan auto     Return to automatic control (silent idle).
+#   nbfc-fan status   Print current mode + fan speeds to stdout.
+#
+# Config (override in ~/.config/nbfc-fan.conf):
+#   LEVELS="50 65 75 90"   # boost steps the 'cycle' command steps through
+#
+# Requires: nbfc-linux (nbfc + nbfc_service), and passwordless sudo for nbfc
+# (see the sudoers sample shipped with this repo). Temps use lm_sensors; GPU
+# temperature is shown only if nvidia-smi is present.
+
+set -u
+
+# ---- resolve our own absolute path (for the genmon <click> action) ----------
+SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+
+# ---- config -----------------------------------------------------------------
+NBFC="$(command -v nbfc || echo /usr/bin/nbfc)"
+STATE_FILE="${XDG_STATE_HOME:-$HOME/.local/state}/nbfc-fan.state"
+CONF="${XDG_CONFIG_HOME:-$HOME/.config}/nbfc-fan.conf"
+LEVELS="50 65 75 90"          # default boost steps; overridable via $CONF
+[ -r "$CONF" ] && . "$CONF"
+
+mkdir -p "$(dirname "$STATE_FILE")"
+
+# ---- helpers ----------------------------------------------------------------
+read_state() { cat "$STATE_FILE" 2>/dev/null || echo auto; }
+write_state() { printf '%s\n' "$1" > "$STATE_FILE"; }
+
+notify() {
+    command -v notify-send >/dev/null 2>&1 && \
+        notify-send "Fan Control" "$1" --icon="${2:-dialog-information}"
+}
+
+# Current speed of fan index $1 (default 0), as an integer percent, or "?".
+fan_speed() {
+    sudo -n "$NBFC" status 2>/dev/null \
+        | awk '/Current Fan Speed/{n++; if(n=='"${1:-1}"'){print int($NF); exit}}'
+}
+
+set_speed() {   # $1 = percent
+    local pct="$1" i=0
+    # apply to every fan the config exposes (fan 0, fan 1, ...)
+    while sudo -n "$NBFC" set -f "$i" -s "$pct" >/dev/null 2>&1; do
+        i=$((i+1)); [ "$i" -ge 8 ] && break
+    done
+    if [ "$pct" = "100" ]; then
+        write_state max;   notify "Fans locked to 100% (max)" dialog-warning
+    else
+        write_state "$pct"; notify "Fans boosted to ${pct}%"
+    fi
+}
+
+go_auto() {
+    # 'set -a' re-enables auto but can leave a fan lingering at its previous
+    # high speed; restarting the service forces a clean recompute to idle.
+    sudo -n "$NBFC" set -a >/dev/null 2>&1
+    sudo -n systemctl restart nbfc_service >/dev/null 2>&1
+    write_state auto
+    notify "Fans set to automatic"
+}
+
+# ---- CPU/GPU temperature for the genmon line --------------------------------
+cpu_temp() {
+    sensors 2>/dev/null | awk '
+        /Package id 0:/ {gsub(/[+°C]/,"",$4); print int($4); found=1; exit}
+        /Tctl:/         {gsub(/[+°C]/,"",$2); print int($2); found=1; exit}
+        /Tdie:/         {gsub(/[+°C]/,"",$2); print int($2); found=1; exit}
+        /^Core 0:/      {gsub(/[+°C]/,"",$3); print int($3); found=1; exit}
+        END {if(!found) print "?"}'
+}
+gpu_temp() {
+    command -v nvidia-smi >/dev/null 2>&1 || return 1
+    nvidia-smi --query-gpu=temperature.gpu --format=csv,noheader,nounits 2>/dev/null | head -1
+}
+
+# ---- commands ---------------------------------------------------------------
+cmd_cycle() {
+    local state next first last
+    state="$(read_state)"
+    first="${LEVELS%% *}"
+    last="${LEVELS##* }"
+    if [ "$state" = "auto" ]; then
+        set_speed "$first"; return
+    fi
+    # find current level, advance to the next; after the last level -> max -> auto
+    next=""
+    for l in $LEVELS; do
+        [ -n "${_prev:-}" ] && [ "$_prev" = "$state" ] && { next="$l"; break; }
+        _prev="$l"
+    done
+    if [ "$state" = "$last" ]; then next="100"
+    elif [ "$state" = "max" ] || [ "$state" = "100" ]; then next="auto"
+    fi
+    case "$next" in
+        auto|"") go_auto ;;
+        *)       set_speed "$next" ;;
+    esac
+}
+
+cmd_genmon() {
+    local c g fan state icon
+    c="$(cpu_temp)"; fan="$(fan_speed 1)"; state="$(read_state)"
+    [ -z "$fan" ] && fan="?"
+    case "$state" in
+        max)              icon="🔥" ;;
+        auto)             icon="🌀" ;;
+        *)                icon="💨" ;;   # a numeric boost level
+    esac
+    local txt="💻${c}°"
+    if g="$(gpu_temp)"; then txt="${txt}  🎮${g}°"; fi
+    txt="${txt}  ${icon}${fan}%"
+    printf '<txt>%s</txt>\n' "$txt"
+    printf '<tool>Fan mode: %s — click to change (auto → %s → max → auto)</tool>\n' "$state" "${LEVELS// / → }"
+    printf '<click>%s cycle</click>\n' "$SELF"
+}
+
+cmd_status() {
+    echo "mode: $(read_state)"
+    sudo -n "$NBFC" status 2>/dev/null | awk '
+        /Fan Display Name/{name=$0; sub(/.*: */,"",name)}
+        /Current Fan Speed/{sub(/.*: */,""); print "  "name": "$0"%"}'
+}
+
+case "${1:-}" in
+    genmon)  cmd_genmon ;;
+    cycle)   cmd_cycle ;;
+    set)     [ -n "${2:-}" ] || { echo "usage: nbfc-fan set <percent>" >&2; exit 2; }; set_speed "$2" ;;
+    auto)    go_auto ;;
+    status)  cmd_status ;;
+    *) echo "usage: nbfc-fan {genmon|cycle|set <pct>|auto|status}" >&2; exit 2 ;;
+esac

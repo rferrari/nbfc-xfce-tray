@@ -1,0 +1,40 @@
+[Desktop Entry]
+Type=Application
+Version=1.1
+Name=Fan Control
+Comment=Cycle/boost laptop fans via nbfc-linux
+Exec=@BIN@ cycle
+Icon=sensors-applet
+Terminal=false
+Categories=System;
+Actions=Boost50;Boost65;Boost75;Boost90;Max;Auto;
+
+[Desktop Action Boost50]
+Name=Boost 50%
+Exec=@BIN@ set 50
+Icon=dialog-information
+
+[Desktop Action Boost65]
+Name=Boost 65%
+Exec=@BIN@ set 65
+Icon=dialog-information
+
+[Desktop Action Boost75]
+Name=Boost 75%
+Exec=@BIN@ set 75
+Icon=dialog-information
+
+[Desktop Action Boost90]
+Name=Boost 90%
+Exec=@BIN@ set 90
+Icon=dialog-information
+
+[Desktop Action Max]
+Name=Force Fans to 100% (Max)
+Exec=@BIN@ set 100
+Icon=dialog-warning
+
+[Desktop Action Auto]
+Name=Set Fans to Automatic
+Exec=@BIN@ auto
+Icon=dialog-information

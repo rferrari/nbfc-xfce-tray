@@ -1,0 +1,11 @@
+# nbfc-xfce-tray — allow the fan-control UI to drive nbfc without a password
+# prompt (a panel click has nowhere to type one). Scoped to just the two
+# commands the tool needs. Install as /etc/sudoers.d/nbfc-fan (mode 0440):
+#
+#   sudo install -m 0440 etc/sudoers.d/nbfc-fan /etc/sudoers.d/nbfc-fan
+#   sudo visudo -c        # must print "parsed OK"
+#
+# Replace YOURUSER with your login name (or a group like %wheel).
+
+YOURUSER ALL=(root) NOPASSWD: /usr/bin/nbfc
+YOURUSER ALL=(root) NOPASSWD: /usr/bin/systemctl restart nbfc_service
